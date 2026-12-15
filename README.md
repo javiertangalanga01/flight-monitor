@@ -37,7 +37,7 @@ powershell -ExecutionPolicy Bypass -File .\setup_windows.ps1
 4. Add your Telegram bot token and chat ID to your local `config.json` (never commit or send the token in chat).
 5. Double-click `run_windows.bat` for a manual check.
 
-The Windows setup creates an isolated Python environment, installs the dependencies and the Chromium browser used by Playwright, and creates `config.json` only if it does not already exist. It does not configure automatic scheduling; that can be added later with Windows Task Scheduler.
+The Windows setup creates an isolated Python environment, installs only the core RSS dependencies, and creates `config.json` only if it does not already exist. It does not install a browser or enable automated Google Flights browsing. It also does not configure automatic scheduling; that can be added later with Windows Task Scheduler.
 
 ### macOS / Linux
 
@@ -69,6 +69,7 @@ All settings are in `config.json` (created from `config.example.json` on first r
 | `deal_feed_max_alerts` | Maximum RSS items per Telegram message | `5` |
 | `telegram_bot_token` / `telegram_chat_id` | Telegram bot credentials (keep private) | `""` / `""` |
 | `email_to`, `email_from`, `email_app_password` | Optional email alert settings | leave blank to disable |
+| `enable_google_flights_scraper` | Browser-based Google Flights access | `false` (default; intentionally disabled)
 
 ### Environment Variables
 
@@ -133,21 +134,29 @@ The monitor can read public RSS/Atom feeds from Travel-Dealz.de, Travel-Dealz.co
 
 **Important:** an RSS post is only a lead, not a confirmed available fare. Prices, dates, baggage allowance, transfer protection and final checkout price must be checked on the publisher or seller page. RSS monitoring does not automatically search or extract fares from metasearch engines.
 
-The feed reader uses HTTPS, an explicit source-host allowlist, bounded response size, short request timeouts, redirect validation, recent-item filtering and a local deduplication file. It does not use a paid API, browser automation, proxy, login, CAPTCHA handling or payment method. A feed that is unavailable is logged and skipped; Google Flights monitoring continues.
+The feed reader uses HTTPS, an explicit source-host allowlist, bounded response size, short request timeouts, redirect validation, recent-item filtering and a local deduplication file. It does not use a paid API, browser automation, proxy, login, CAPTCHA handling or payment method. A feed that is unavailable is logged and skipped.
+
+### Google Flights browser access is off by default
+
+The existing Google Flights Playwright scraper is retained as a separate, optional component, but `enable_google_flights_scraper` defaults to `false`. This is deliberate: before enabling automated browser access, check the website's current terms and robots rules. If disabled, the program checks only the configured RSS sources and exits without opening Google Flights. No automated Google Flights search is performed by the default setup.
+
+## Metasearcher alerts
+
+For metasearchers that do not provide an open, free API or RSS feed, prefer their own alert feature rather than crawling their search pages. Examples to investigate include Skyscanner, KAYAK, Trabber, Turismocity and Despegar. This repository does not yet read those alert emails; an optional email-forwarding connector would require a dedicated mailbox and explicit local configuration.
 
 ## How It Works
 
 1. Checks the configured public deal feeds and sends new Argentina-related flight-deal posts to Telegram as unverified leads.
 2. Generates departure/return date combinations based on your configuration.
-3. Searches a limited batch of round-trip combinations on Google Flights and rotates through the full list between runs.
-4. Searches return-leg details for the selected combinations.
+3. If (and only if) Google Flights browser access has been explicitly enabled in the local configuration, searches a limited batch of round-trip combinations and rotates through the full list between runs.
+4. If that optional search is enabled, searches return-leg details for the selected combinations.
 5. Filters by maximum stops, removes duplicates, and sorts by price.
-6. If a Google Flights result is below the threshold, sends an email, Telegram message, and macOS notification (where configured).
+6. If optional Google Flights results are found below the threshold, sends an email, Telegram message, and desktop notification where supported.
 7. Saves price history to `price_history.jsonl` and deal records to `deals.txt`.
 
-The example configuration is set to Germany → Buenos Aires (EZE/AEP) or Rosario (ROS), departures in March 2027, 12–17 nights, one adult, up to three stops, and up to 12 round-trip combinations per run. It checks every six hours and spreads the combinations over multiple runs to avoid one large burst of searches. With the current sample interval this is a broad, rotating scan rather than an exhaustive live search of every date every six hours. The price threshold is not a final price guarantee.
+The example configuration is set to Germany → Buenos Aires (EZE/AEP) or Rosario (ROS), departures in March 2027, 12–17 nights, one adult, up to three stops, and up to 12 round-trip combinations per run. It checks every six hours. Google Flights browser access is disabled, so the default setup currently runs RSS deal discovery only; the route/date settings are ready for any later, permitted fare-search integration.
 
-**Important limitations:** baggage allowance, transfer protection/self-transfer, and final checkout price are not verified by the current Google Flights scraper. Every result is flagged to remind you to check the seller's final fare before booking.
+**Important limitations:** RSS posts are not live fare quotes. Baggage allowance, transfer protection/self-transfer, and final checkout price are not currently verified. Every result is a lead to check on the publisher or seller's page.
 
 ## Local testing
 
