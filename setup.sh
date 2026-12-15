@@ -26,37 +26,8 @@ if [ ! -f "$SCRIPT_DIR/config.json" ]; then
     cp "$SCRIPT_DIR/config.example.json" "$SCRIPT_DIR/config.json"
 
     echo ""
-    echo "  Configurazione interattiva (premi Invio per il default):"
+    echo "  Creazione configurazione base; nessuna password email viene richiesta."
     echo ""
-
-    read -rp "  Email mittente (Gmail): " EMAIL_FROM
-    if [ -n "$EMAIL_FROM" ]; then
-        # Cross-platform sed
-        if [[ "$OSTYPE" == "darwin"* ]]; then
-            sed -i '' "s/you@gmail.com/$EMAIL_FROM/g" "$SCRIPT_DIR/config.json"
-        else
-            sed -i "s/you@gmail.com/$EMAIL_FROM/g" "$SCRIPT_DIR/config.json"
-        fi
-    fi
-
-    read -rp "  Gmail App Password (vedi README): " APP_PASS
-    if [ -n "$APP_PASS" ]; then
-        if [[ "$OSTYPE" == "darwin"* ]]; then
-            sed -i '' "s/YOUR_APP_PASSWORD/$APP_PASS/" "$SCRIPT_DIR/config.json"
-        else
-            sed -i "s/YOUR_APP_PASSWORD/$APP_PASS/" "$SCRIPT_DIR/config.json"
-        fi
-    fi
-
-    read -rp "  Email CC (opzionale, Invio per saltare): " EMAIL_CC
-    if [ -n "$EMAIL_CC" ]; then
-        if [[ "$OSTYPE" == "darwin"* ]]; then
-            sed -i '' "s/\"email_cc\": \"\"/\"email_cc\": \"$EMAIL_CC\"/" "$SCRIPT_DIR/config.json"
-        else
-            sed -i "s/\"email_cc\": \"\"/\"email_cc\": \"$EMAIL_CC\"/" "$SCRIPT_DIR/config.json"
-        fi
-    fi
-
     echo ""
     echo "  ✓ config.json creato. Puoi modificare altri parametri manualmente."
     echo ""
