@@ -28,7 +28,7 @@ class FakeIMAP:
             return "UIDVALIDITY", [b"12345"]
         return name, [b""]
 
-    def uid(self, command, uid, section):
+    def uid(self, command, uid, section, *extra):
         self.sections.append(section)
         if command == "search":
             return "OK", [b"101"]
