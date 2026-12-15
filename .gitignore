@@ -13,3 +13,6 @@ __pycache__/
 price_history.jsonl
 deals.txt
 .last_alert
+
+# RSS deal discovery state
+.deal_feed_seen.json
