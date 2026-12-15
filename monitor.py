@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-Flight Monitor — automatic flight price alerts via Google Flights.
-No API key needed. Uses Playwright for scraping.
+Flight Monitor — Google Flights price checks plus public travel-deal RSS alerts.
+RSS items are unverified leads; no paid search API is used.
 """
 
 import json
