@@ -55,5 +55,6 @@
     "AEP",
     "ROS"
   ],
-  "max_round_trip_combinations_per_run": 12
+  "max_round_trip_combinations_per_run": 12,
+  "enable_google_flights_scraper": false
 }
