@@ -5,6 +5,7 @@ No API key needed. Uses Playwright for scraping.
 """
 
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -42,13 +43,24 @@ HISTORY_PATH = SCRIPT_DIR / "price_history.jsonl"
 LOG_PATH = SCRIPT_DIR / "monitor.log"
 LAST_ALERT_PATH = SCRIPT_DIR / ".last_alert"
 DEAL_FEED_STATE_PATH = SCRIPT_DIR / ".deal_feed_seen.json"
+SEARCH_CURSOR_PATH = SCRIPT_DIR / ".search_cursor.json"
 
 # Nomi aeroporti noti (estendibili)
 KNOWN_AIRPORTS = {
+    "FRA": "Frankfurt",
+    "BER": "Berlin",
+    "MUC": "Munich",
+    "DUS": "Düsseldorf",
+    "HAM": "Hamburg",
+    "LEJ": "Leipzig/Halle",
+    "STR": "Stuttgart",
+    "CGN": "Cologne/Bonn",
+    "EZE": "Buenos Aires Ezeiza",
+    "AEP": "Buenos Aires Aeroparque",
+    "ROS": "Rosario",
     "MXP": "Malpensa",
     "LIN": "Linate",
     "BGY": "Bergamo",
-    "MLE": "Malé",
     "FCO": "Fiumicino",
     "VCE": "Venezia",
     "BLQ": "Bologna",
@@ -100,6 +112,15 @@ def load_config():
 def get_airport_name(code):
     """Restituisce il nome dell'aeroporto o il codice IATA se sconosciuto."""
     return KNOWN_AIRPORTS.get(code, code)
+
+
+def get_destinations(config):
+    """Return all configured destination airports, with legacy-key support."""
+    destinations = config.get("destinations")
+    if destinations:
+        return list(dict.fromkeys(str(code).upper() for code in destinations))
+    destination = config.get("destination")
+    return [str(destination).upper()] if destination else []
 
 
 def log(msg):
@@ -219,7 +240,7 @@ def search_return_flights(destination, origin, ret_date, adults, config):
     return None
 
 
-def process_results(result, origin, dep_date, ret_date, nights, config):
+def process_results(result, origin, destination, dep_date, ret_date, nights, config):
     """Analizza i risultati di una ricerca e filtra."""
     flights = []
     if not result or not result.flights:
@@ -236,11 +257,10 @@ def process_results(result, origin, dep_date, ret_date, nights, config):
         if num_stops > config["max_stops"]:
             continue
 
-        # Link diretto a Google Flights per questa ricerca
         flights_url = build_url(
             flight_data=[
-                FlightData(date=dep_date, from_airport=origin, to_airport=config["destination"]),
-                FlightData(date=ret_date, from_airport=config["destination"], to_airport=origin),
+                FlightData(date=dep_date, from_airport=origin, to_airport=destination),
+                FlightData(date=ret_date, from_airport=destination, to_airport=origin),
             ],
             trip="round-trip",
             passengers=Passengers(adults=config["adults"]),
@@ -253,8 +273,9 @@ def process_results(result, origin, dep_date, ret_date, nights, config):
             "dep_date": datetime.strptime(dep_date, "%Y-%m-%d").strftime("%d/%m/%Y"),
             "ret_date": datetime.strptime(ret_date, "%Y-%m-%d").strftime("%d/%m/%Y"),
             "dep_airport": get_airport_name(origin),
-            "dest_airport": get_airport_name(config["destination"]),
+            "dest_airport": get_airport_name(destination),
             "origin_code": origin,
+            "destination_code": destination,
             "airline": f.airline,
             "departure": f.departure,
             "arrival": f.arrival,
@@ -313,11 +334,12 @@ def send_telegram(config, message):
 
 
 def _route_label(config):
-    """Genera etichetta rotta (es. 'Milano - Maldive')."""
+    """Build a readable label for one or more origin/destination airports."""
     origin_names = sorted(set(get_airport_name(o) for o in config.get("origins", [])))
-    dest_name = get_airport_name(config.get("destination", ""))
-    origins_str = ", ".join(origin_names) if len(origin_names) <= 3 else f"{len(origin_names)} aeroporti"
-    return f"{origins_str} - {dest_name}"
+    destination_names = [get_airport_name(code) for code in get_destinations(config)]
+    origins_str = ", ".join(origin_names) if len(origin_names) <= 3 else f"{len(origin_names)} aeropuertos alemanes"
+    destinations_str = ", ".join(destination_names) if len(destination_names) <= 3 else f"{len(destination_names)} destinos"
+    return f"{origins_str} → {destinations_str}"
 
 
 def send_heartbeat_email(config, best_price, total_flights):
@@ -487,6 +509,34 @@ def format_telegram_message(flights, threshold, config):
     return "\n".join(lines)
 
 
+def select_search_jobs(jobs, limit, cursor_path):
+    """Choose a bounded, rotating slice of search jobs for this run."""
+    if not jobs:
+        return [], 0, ""
+    signature = hashlib.sha256(
+        json.dumps(jobs, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    cursor = 0
+    try:
+        state = json.loads(cursor_path.read_text(encoding="utf-8"))
+        if state.get("signature") == signature:
+            cursor = int(state.get("cursor", 0)) % len(jobs)
+    except (OSError, ValueError, TypeError, AttributeError):
+        cursor = 0
+
+    limit = max(1, min(int(limit), len(jobs)))
+    selected = [jobs[(cursor + index) % len(jobs)] for index in range(limit)]
+    next_cursor = (cursor + limit) % len(jobs)
+    return selected, next_cursor, signature
+
+
+def save_search_cursor(cursor_path, next_cursor, signature):
+    cursor_path.write_text(
+        json.dumps({"cursor": next_cursor, "signature": signature}, indent=2),
+        encoding="utf-8",
+    )
+
+
 def main():
     log("=" * 60)
     config = load_config()
@@ -531,84 +581,117 @@ def main():
         return
 
     origins = config["origins"]
-    outbound_searches = len(date_pairs) * len(origins)
+    destinations = get_destinations(config)
+    if not destinations:
+        log("Nessuna destinazione configurata (usa destinations o destination)")
+        return
 
-    # Raccogli date di ritorno uniche per cercare i voli di ritorno
-    unique_returns = {}  # (ret_date, origin) → return_info
-    for dep_date, ret_date, nights in date_pairs:
-        for origin in origins:
-            unique_returns[(ret_date, origin)] = None
+    # Create all route/date combinations, then process a small rotating batch.
+    jobs = [
+        (origin, destination, dep_date, ret_date, nights)
+        for origin in origins
+        for destination in destinations
+        for dep_date, ret_date, nights in date_pairs
+    ]
+    selected_jobs, next_cursor, job_signature = select_search_jobs(
+        jobs,
+        config.get("max_round_trip_combinations_per_run", 12),
+        SEARCH_CURSOR_PATH,
+    )
+    outbound_searches = len(selected_jobs)
 
+    unique_returns = {
+        (destination, ret_date, origin): None
+        for origin, destination, _dep_date, ret_date, _nights in selected_jobs
+    }
     return_searches = len(unique_returns)
     total_searches = outbound_searches + return_searches
     est_minutes = (total_searches * (delay + 15)) // 60
 
+    log(
+        f"Combinaciones seleccionadas en este ciclo: {outbound_searches} "
+        f"(total en calendario: {len(jobs)})"
+    )
     log(f"Ricerche: {outbound_searches} andate + {return_searches} ritorni = {total_searches} totali")
-    log(f"Tempo stimato: ~{est_minutes} minuti")
+    log(f"Tempo massimo stimato: ~{est_minutes} minuti")
 
-    # FASE 1: Cerca voli di andata (round-trip per avere i prezzi A/R)
-    log(f"\n--- FASE 1: Ricerca voli andata (prezzi A/R) ---")
+    # FASE 1: prices for selected round-trip combinations.
+    log("\n--- FASE 1: Ricerca prezzi A/R ---")
     all_flights = []
     search_count = 0
     errors = 0
 
-    for origin in origins:
-        for dep_date, ret_date, nights in date_pairs:
-            search_count += 1
-            dep_fmt = datetime.strptime(dep_date, "%Y-%m-%d").strftime("%d/%m")
-            log(f"  [{search_count}/{outbound_searches}] {get_airport_name(origin)} {dep_fmt} ({nights}n)...")
+    for origin, destination, dep_date, ret_date, nights in selected_jobs:
+        search_count += 1
+        dep_fmt = datetime.strptime(dep_date, "%Y-%m-%d").strftime("%d/%m")
+        log(
+            f"  [{search_count}/{outbound_searches}] {get_airport_name(origin)} → "
+            f"{get_airport_name(destination)} {dep_fmt} ({nights}n)..."
+        )
 
-            result = run_search(
-                flight_data=[
-                    FlightData(date=dep_date, from_airport=origin, to_airport=config["destination"]),
-                    FlightData(date=ret_date, from_airport=config["destination"], to_airport=origin),
-                ],
-                trip="round-trip",
-                adults=config["adults"],
+        result = run_search(
+            flight_data=[
+                FlightData(date=dep_date, from_airport=origin, to_airport=destination),
+                FlightData(date=ret_date, from_airport=destination, to_airport=origin),
+            ],
+            trip="round-trip",
+            adults=config["adults"],
+        )
+        if result and result.flights:
+            flights = process_results(
+                result, origin, destination, dep_date, ret_date, nights, config
             )
-            if result and result.flights:
-                flights = process_results(result, origin, dep_date, ret_date, nights, config)
-                all_flights.extend(flights)
-                log(f"    → {len(flights)} voli validi (di {len(result.flights)} totali)")
-            elif result and not result.flights:
-                log(f"    → 0 voli trovati")
-            else:
-                errors += 1
+            all_flights.extend(flights)
+            log(f"    → {len(flights)} voli validi (di {len(result.flights)} totali)")
+        elif result and not result.flights:
+            log("    → 0 voli trovati")
+        else:
+            errors += 1
 
-            if search_count < total_searches:
-                time.sleep(delay)
+        if search_count < outbound_searches:
+            time.sleep(delay)
 
-    # FASE 2: Cerca dettagli voli di ritorno
-    log(f"\n--- FASE 2: Ricerca dettagli ritorni ---")
+    # FASE 2: search selected return legs once per unique destination/date/origin.
+    log("\n--- FASE 2: Ricerca dettagli ritorni ---")
     ret_count = 0
-    for (ret_date, origin) in unique_returns:
+    for destination, ret_date, origin in unique_returns:
         ret_count += 1
         ret_fmt = datetime.strptime(ret_date, "%Y-%m-%d").strftime("%d/%m")
-        log(f"  [{ret_count}/{return_searches}] Ritorno {ret_fmt} {config['destination']}→{origin}...")
+        log(
+            f"  [{ret_count}/{return_searches}] Ritorno {ret_fmt} "
+            f"{get_airport_name(destination)} → {get_airport_name(origin)}..."
+        )
 
-        ret_info = search_return_flights(config["destination"], origin, ret_date, config["adults"], config)
+        ret_info = search_return_flights(
+            destination, origin, ret_date, config["adults"], config
+        )
         if ret_info:
-            unique_returns[(ret_date, origin)] = ret_info
+            unique_returns[(destination, ret_date, origin)] = ret_info
             log(f"    → {ret_info['ret_airline']} | {ret_info['ret_duration']} | {ret_info['ret_stops_detail']}")
         else:
-            log(f"    → Nessun ritorno trovato")
+            log("    → Nessun ritorno trovato")
 
         if ret_count < return_searches:
             time.sleep(delay)
 
-    # Arricchisci i voli con i dettagli del ritorno
+    # Enrich round-trip offers with separate return-leg details.
     for f in all_flights:
         ret_date_raw = datetime.strptime(f["ret_date"], "%d/%m/%Y").strftime("%Y-%m-%d")
-        ret_info = unique_returns.get((ret_date_raw, f["origin_code"]))
+        ret_info = unique_returns.get(
+            (f["destination_code"], ret_date_raw, f["origin_code"])
+        )
         if ret_info:
             f.update(ret_info)
         else:
-            f["ret_airline"] = f["airline"]  # fallback: stessa compagnia
+            f["ret_airline"] = f["airline"]
             f["ret_departure"] = ""
             f["ret_arrival"] = ""
             f["ret_duration"] = "N/D"
             f["ret_stops"] = f["stops"]
             f["ret_stops_detail"] = f["stops_detail"]
+
+    # Advance only after the selected searches have been completed.
+    save_search_cursor(SEARCH_CURSOR_PATH, next_cursor, job_signature)
 
     # Rimuovi duplicati
     seen = set()
