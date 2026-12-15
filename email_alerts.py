@@ -96,7 +96,7 @@ def read_message_text(connection, uid: bytes) -> dict | None:
     """
     header_section = (
         "BODY.PEEK[HEADER.FIELDS "
-        "(FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION)]"
+        "(FROM SUBJECT DATE MESSAGE-ID CONTENT-TYPE CONTENT-DISPOSITION CONTENT-TRANSFER-ENCODING)]"
     )
     header_bytes = _fetch_literal(connection, uid, header_section)
     if not header_bytes:
@@ -246,7 +246,6 @@ def poll_email_alerts(config: dict, state_path: Path, logger=None) -> tuple[list
                 processed_ids.append(identifier)
                 continue
 
-            searchable = f"{message['subject']} {message['body']}"
             if not is_relevant_flight_deal({"title": message["subject"], "summary": message["body"]}):
                 processed_ids.append(identifier)
                 continue
