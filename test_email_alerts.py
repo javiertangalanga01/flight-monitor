@@ -110,6 +110,30 @@ class EmailAlertTests(unittest.TestCase):
             # A matching message remains unmarked until Telegram accepts it.
             self.assertFalse(state.exists())
 
+    def test_unapproved_sender_is_rejected_before_body_fetch(self):
+        client = self.make_multipart_mail()
+        client.header = client.header.replace(
+            b"alerts@skyscanner.com", b"spoof@unapproved.example"
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            state = Path(temp_dir) / "seen.json"
+            config = {
+                "imap_alerts_enabled": True,
+                "imap_allowed_senders": ["alerts@skyscanner.com"],
+                "imap_lookback_days": 14,
+                "imap_max_messages_per_poll": 30,
+            }
+            with mock.patch("email_alerts.load_credentials", return_value=("alerts@example.com", "secret")):
+                with mock.patch("email_alerts.imaplib.IMAP4_SSL", return_value=client):
+                    matches, identifiers, status = email_alerts.poll_email_alerts(config, state)
+
+            self.assertEqual(matches, [])
+            self.assertEqual(identifiers, [])
+            self.assertFalse(any("1.MIME" in section for section in client.sections))
+            self.assertFalse(any("BODY.PEEK[1]<" in section for section in client.sections))
+            self.assertTrue(state.exists())
+            self.assertEqual(status["skipped"], 1)
+
     def test_no_sender_allowlist_means_no_connection(self):
         with mock.patch("email_alerts.imaplib.IMAP4_SSL") as connect:
             matches, identifiers, status = email_alerts.poll_email_alerts(
