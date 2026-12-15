@@ -335,7 +335,9 @@ def send_telegram(config, message):
         log("Notifica Telegram inviata")
         return True
     except Exception as e:
-        log(f"Errore Telegram: {e}")
+        # requests exceptions can contain the Telegram URL, which includes
+        # the bot token. Never write exception URLs to the log.
+        log(f"Errore Telegram ({type(e).__name__}); revisa token, chat ID y conexión.")
         return False
 
 
