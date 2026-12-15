@@ -56,5 +56,9 @@
     "ROS"
   ],
   "max_round_trip_combinations_per_run": 12,
-  "enable_google_flights_scraper": false
+  "enable_google_flights_scraper": false,
+  "imap_alerts_enabled": false,
+  "imap_allowed_senders": [],
+  "imap_lookback_days": 14,
+  "imap_max_messages_per_poll": 30
 }
