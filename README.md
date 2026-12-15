@@ -6,12 +6,12 @@ Get Telegram alerts for public deal-site posts and flight results below your con
 
 ## Features
 
-- Monitors round-trip flights across multiple German origin airports and Argentina destinations on Google Flights
+- Stores a flexible Germany–Argentina route/date plan for later, explicitly permitted fare-search integrations
+- Keeps the original Google Flights browser scraper disabled by default
 - Discovers Argentina-related travel-deal posts from public RSS feeds
 - Configurable date ranges, trip duration, and price thresholds
 - Multi-channel alerts: **email** (HTML), **Telegram**, **macOS notifications**
-- Direct Google Flights booking links in every alert
-- Price history tracking (JSONL)
+- Local publication deduplication and price history for optional flight-search results
 - Runs automatically via macOS LaunchAgent (or cron/systemd)
 
 ## Requirements
