@@ -1,0 +1,3 @@
+# Optional: only install if you deliberately enable Google Flights browser automation.
+fast-flights[local]==2.2
+playwright==1.66.0

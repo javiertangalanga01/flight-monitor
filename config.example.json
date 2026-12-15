@@ -1,25 +1,64 @@
 {
   "_comment": "Copy this file to config.json and fill in your values",
-
-  "origins": ["MXP", "LIN", "BGY"],
-  "destination": "MLE",
-  "date_from": "2027-01-01",
-  "date_to": "2027-02-28",
-  "nights_min": 7,
-  "nights_max": 10,
-  "adults": 2,
-  "price_threshold_pp": 700,
-  "max_stops": 1,
+  "origins": [
+    "FRA",
+    "BER",
+    "MUC",
+    "DUS",
+    "HAM",
+    "LEJ",
+    "STR",
+    "CGN"
+  ],
+  "date_from": "2027-03-01",
+  "date_to": "2027-03-31",
+  "nights_min": 12,
+  "nights_max": 17,
+  "adults": 1,
+  "price_threshold_pp": 900,
+  "max_stops": 3,
   "sample_every_n_days": 5,
-  "delay_between_searches": 4,
-
-  "email_to": "you@gmail.com",
-  "email_from": "you@gmail.com",
+  "delay_between_searches": 10,
+  "email_to": "",
+  "email_from": "",
   "email_cc": "",
-  "email_app_password": "YOUR_APP_PASSWORD",
-
+  "email_app_password": "",
   "telegram_bot_token": "",
   "telegram_chat_id": "",
-
-  "check_interval_hours": 12
+  "check_interval_hours": 6,
+  "deal_feeds": [
+    {
+      "name": "Travel-Dealz.de",
+      "url": "https://travel-dealz.de/feed/",
+      "enabled": true
+    },
+    {
+      "name": "Travel-Dealz.com",
+      "url": "https://travel-dealz.com/feed/",
+      "enabled": true
+    },
+    {
+      "name": "Fly4free Europe",
+      "url": "https://www.fly4free.com/flights/flight-deals/europe/feed/",
+      "enabled": true
+    },
+    {
+      "name": "Mydealz",
+      "url": "https://www.mydealz.de/rss/new?feeder_proxy=1",
+      "enabled": true
+    }
+  ],
+  "deal_feed_lookback_hours": 168,
+  "deal_feed_max_alerts": 5,
+  "destinations": [
+    "EZE",
+    "AEP",
+    "ROS"
+  ],
+  "max_round_trip_combinations_per_run": 12,
+  "enable_google_flights_scraper": false,
+  "imap_alerts_enabled": false,
+  "imap_allowed_senders": [],
+  "imap_lookback_days": 14,
+  "imap_max_messages_per_poll": 30
 }

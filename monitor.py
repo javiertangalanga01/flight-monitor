@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Flight Monitor — automatic flight price alerts via Google Flights.
-No API key needed. Uses Playwright for scraping.
+Flight Monitor — Google Flights price checks plus public travel-deal RSS alerts.
+RSS items are unverified leads; no paid search API is used.
 """
 
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -34,18 +35,38 @@ try:
 except ImportError:
     requests = None
 
+from deal_sources import scan_deal_feeds, mark_items_seen, format_deal_alert
+from email_alerts import (
+    poll_email_alerts,
+    mark_email_items_seen,
+    format_email_alert,
+)
+
 CONFIG_PATH = SCRIPT_DIR / "config.json"
 EXAMPLE_CONFIG_PATH = SCRIPT_DIR / "config.example.json"
 HISTORY_PATH = SCRIPT_DIR / "price_history.jsonl"
 LOG_PATH = SCRIPT_DIR / "monitor.log"
 LAST_ALERT_PATH = SCRIPT_DIR / ".last_alert"
+DEAL_FEED_STATE_PATH = SCRIPT_DIR / ".deal_feed_seen.json"
+SEARCH_CURSOR_PATH = SCRIPT_DIR / ".search_cursor.json"
+EMAIL_ALERT_STATE_PATH = SCRIPT_DIR / ".email_alert_seen.json"
 
 # Nomi aeroporti noti (estendibili)
 KNOWN_AIRPORTS = {
+    "FRA": "Frankfurt",
+    "BER": "Berlin",
+    "MUC": "Munich",
+    "DUS": "Düsseldorf",
+    "HAM": "Hamburg",
+    "LEJ": "Leipzig/Halle",
+    "STR": "Stuttgart",
+    "CGN": "Cologne/Bonn",
+    "EZE": "Buenos Aires Ezeiza",
+    "AEP": "Buenos Aires Aeroparque",
+    "ROS": "Rosario",
     "MXP": "Malpensa",
     "LIN": "Linate",
     "BGY": "Bergamo",
-    "MLE": "Malé",
     "FCO": "Fiumicino",
     "VCE": "Venezia",
     "BLQ": "Bologna",
@@ -97,6 +118,15 @@ def load_config():
 def get_airport_name(code):
     """Restituisce il nome dell'aeroporto o il codice IATA se sconosciuto."""
     return KNOWN_AIRPORTS.get(code, code)
+
+
+def get_destinations(config):
+    """Return all configured destination airports, with legacy-key support."""
+    destinations = config.get("destinations")
+    if destinations:
+        return list(dict.fromkeys(str(code).upper() for code in destinations))
+    destination = config.get("destination")
+    return [str(destination).upper()] if destination else []
 
 
 def log(msg):
@@ -165,14 +195,14 @@ def generate_date_pairs(config):
 
 
 def parse_stops(stops_str):
-    """Parsa il numero di scali da stringa."""
+    """Parse stops; unknown values are rejected rather than called nonstop."""
     if not stops_str:
-        return 0
+        return 99
     s = stops_str.lower()
-    if "nonstop" in s or "dirett" in s:
+    if any(term in s for term in ("nonstop", "non-stop", "direct", "dirett", "sin escalas")):
         return 0
     match = re.search(r"(\d+)", s)
-    return int(match.group(1)) if match else 0
+    return int(match.group(1)) if match else 99
 
 
 def run_search(flight_data, trip, adults, currency="EUR"):
@@ -216,7 +246,7 @@ def search_return_flights(destination, origin, ret_date, adults, config):
     return None
 
 
-def process_results(result, origin, dep_date, ret_date, nights, config):
+def process_results(result, origin, destination, dep_date, ret_date, nights, config):
     """Analizza i risultati di una ricerca e filtra."""
     flights = []
     if not result or not result.flights:
@@ -233,11 +263,10 @@ def process_results(result, origin, dep_date, ret_date, nights, config):
         if num_stops > config["max_stops"]:
             continue
 
-        # Link diretto a Google Flights per questa ricerca
         flights_url = build_url(
             flight_data=[
-                FlightData(date=dep_date, from_airport=origin, to_airport=config["destination"]),
-                FlightData(date=ret_date, from_airport=config["destination"], to_airport=origin),
+                FlightData(date=dep_date, from_airport=origin, to_airport=destination),
+                FlightData(date=ret_date, from_airport=destination, to_airport=origin),
             ],
             trip="round-trip",
             passengers=Passengers(adults=config["adults"]),
@@ -250,8 +279,9 @@ def process_results(result, origin, dep_date, ret_date, nights, config):
             "dep_date": datetime.strptime(dep_date, "%Y-%m-%d").strftime("%d/%m/%Y"),
             "ret_date": datetime.strptime(ret_date, "%Y-%m-%d").strftime("%d/%m/%Y"),
             "dep_airport": get_airport_name(origin),
-            "dest_airport": get_airport_name(config["destination"]),
+            "dest_airport": get_airport_name(destination),
             "origin_code": origin,
+            "destination_code": destination,
             "airline": f.airline,
             "departure": f.departure,
             "arrival": f.arrival,
@@ -274,37 +304,56 @@ def save_history(results):
 
 
 def send_macos_notification(title, message):
+    """Show a desktop notification only on macOS."""
+    if sys.platform != "darwin":
+        return
     escaped_msg = message.replace('"', '\\"').replace("'", "\\'")
     escaped_title = title.replace('"', '\\"')
     script = f'display notification "{escaped_msg}" with title "{escaped_title}" sound name "Glass"'
-    subprocess.run(["osascript", "-e", script], capture_output=True)
+    try:
+        subprocess.run(["osascript", "-e", script], capture_output=True, check=False)
+    except OSError as exc:
+        log(f"Notifica macOS non disponibile: {exc}")
 
 
 def send_telegram(config, message):
+    """Send Telegram message and report whether Telegram accepted it."""
     if not requests:
-        return
+        log("Telegram non disponibile: installa le dipendenze")
+        return False
     token = config.get("telegram_bot_token", "")
     chat_id = config.get("telegram_chat_id", "")
     if not token or not chat_id:
-        return
+        log("Telegram non configurato: token o chat ID mancante")
+        return False
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     try:
-        requests.post(url, json={
+        response = requests.post(url, json={
             "chat_id": chat_id,
             "text": message,
             "parse_mode": "HTML",
+            "disable_web_page_preview": True,
         }, timeout=10)
+        response.raise_for_status()
+        payload = response.json()
+        if not payload.get("ok"):
+            raise RuntimeError("Telegram API did not accept the message")
         log("Notifica Telegram inviata")
+        return True
     except Exception as e:
-        log(f"Errore Telegram: {e}")
+        # requests exceptions can contain the Telegram URL, which includes
+        # the bot token. Never write exception URLs to the log.
+        log(f"Errore Telegram ({type(e).__name__}); revisa token, chat ID y conexión.")
+        return False
 
 
 def _route_label(config):
-    """Genera etichetta rotta (es. 'Milano - Maldive')."""
+    """Build a readable label for one or more origin/destination airports."""
     origin_names = sorted(set(get_airport_name(o) for o in config.get("origins", [])))
-    dest_name = get_airport_name(config.get("destination", ""))
-    origins_str = ", ".join(origin_names) if len(origin_names) <= 3 else f"{len(origin_names)} aeroporti"
-    return f"{origins_str} - {dest_name}"
+    destination_names = [get_airport_name(code) for code in get_destinations(config)]
+    origins_str = ", ".join(origin_names) if len(origin_names) <= 3 else f"{len(origin_names)} aeropuertos alemanes"
+    destinations_str = ", ".join(destination_names) if len(destination_names) <= 3 else f"{len(destination_names)} destinos"
+    return f"{origins_str} → {destinations_str}"
 
 
 def send_heartbeat_email(config, best_price, total_flights):
@@ -359,7 +408,6 @@ def send_email(config, flights, threshold):
         return
 
     route = _route_label(config)
-    dest_name = get_airport_name(config.get("destination", ""))
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = f"Volo {route} da €{flights[0]['price_pp']:.0f}/persona!"
@@ -378,11 +426,12 @@ def send_email(config, flights, threshold):
         ret_stops = "Diretto" if f.get("ret_stops", 0) == 0 else f"{f.get('ret_stops', '?')} scalo"
         text_lines.append(
             f"#{i} €{f['price_pp']:.0f}/pp A/R (€{f['price_total']:.0f} totale per {config['adults']})\n"
-            f"   ANDATA  {f['dep_date']}  {f['dep_airport']} → {dest_name}\n"
+            f"   ANDATA  {f['dep_date']}  {f['dep_airport']} → {f['dest_airport']}\n"
             f"           {f['airline']} | {f['duration']} | {out_stops}\n"
-            f"   RITORNO {f['ret_date']}  {dest_name} → {f['dep_airport']}\n"
+            f"   RITORNO {f['ret_date']}  {f['dest_airport']} → {f['dep_airport']}\n"
             f"           {f.get('ret_airline', '?')} | {f.get('ret_duration', '?')} | {ret_stops}\n"
-            f"   {f['nights']} notti\n"
+            f"   Atención: los detalles del regreso se buscaron por separado; no confirman el mismo billete.\n"
+            f"   {f['nights']} notti | Equipaje facturado: no verificado\n"
             f"   {f.get('link', '')}\n"
         )
     text_lines.append(f"\n-- Flight Monitor {route}")
@@ -399,20 +448,21 @@ def send_email(config, flights, threshold):
             <td style="padding:14px;text-align:center;vertical-align:top;">
                 <div style="font-size:28px;font-weight:bold;color:#2e7d32;">€{f['price_pp']:.0f}</div>
                 <div style="font-size:11px;color:#888;">/persona A/R</div>
-                <div style="font-size:11px;color:#aaa;margin-top:2px;">€{f['price_total']:.0f} per 2</div>
+                <div style="font-size:11px;color:#aaa;margin-top:2px;">€{f['price_total']:.0f} total</div>
             </td>
             <td style="padding:14px;">
                 <div style="margin-bottom:8px;padding:8px;background:#f8f9fa;border-radius:6px;">
                     <div style="color:#1a73e8;font-weight:bold;font-size:12px;margin-bottom:3px;">✈ ANDATA — {f['dep_date']}</div>
-                    <div style="color:#333;font-weight:bold;">{f['dep_airport']} → {dest_name}</div>
+                    <div style="color:#333;font-weight:bold;">{f['dep_airport']} → {f['dest_airport']}</div>
                     <div style="color:#666;font-size:13px;">{f['airline']} | {f['duration']} | {out_stops}</div>
                 </div>
                 <div style="margin-bottom:8px;padding:8px;background:#f8f9fa;border-radius:6px;">
                     <div style="color:#1a73e8;font-weight:bold;font-size:12px;margin-bottom:3px;">✈ RITORNO — {f['ret_date']}</div>
-                    <div style="color:#333;font-weight:bold;">{dest_name} → {f['dep_airport']}</div>
+                    <div style="color:#333;font-weight:bold;">{f['dest_airport']} → {f['dep_airport']}</div>
                     <div style="color:#666;font-size:13px;">{f.get('ret_airline', '?')} | {f.get('ret_duration', '?')} | {ret_stops}</div>
                 </div>
-                <div style="font-size:12px;color:#888;margin-bottom:8px;">{f['nights']} notti</div>
+                <div style="font-size:12px;color:#888;margin-bottom:8px;">{f['nights']} notti · Equipaje facturado no verificado</div>
+                <div style="font-size:11px;color:#888;margin-bottom:8px;">Los datos del regreso se consultaron por separado; podrían no corresponder al mismo billete.</div>
                 <a href="{link}" style="display:inline-block;background:#1a73e8;color:white;padding:6px 14px;border-radius:4px;text-decoration:none;font-size:13px;">Vedi e prenota su Google Flights →</a>
             </td>
         </tr>"""
@@ -447,7 +497,7 @@ def send_email(config, flights, threshold):
 def format_flight_text(f, index, config):
     out_stops = "Diretto" if f["stops"] == 0 else f"{f['stops']} scalo"
     ret_stops = "Diretto" if f.get("ret_stops", 0) == 0 else f"{f.get('ret_stops', '?')} scalo"
-    dest_name = get_airport_name(config.get("destination", ""))
+    dest_name = f.get("dest_airport", get_airport_name(config.get("destination", "")))
     return "\n".join([
         f"{'='*55}",
         f"  VOLO #{index} — €{f['price_pp']:.0f}/pp A/R (€{f['price_total']:.0f} tot per {config['adults']}, {f['nights']}n)",
@@ -456,6 +506,8 @@ def format_flight_text(f, index, config):
         f"           {f['airline']} | {f['duration']} | {out_stops}",
         f"  RITORNO  {f['ret_date']}  {dest_name} → {f['dep_airport']}",
         f"           {f.get('ret_airline', '?')} | {f.get('ret_duration', '?')} | {ret_stops}",
+        f"  Regreso consultado por separado: no confirma el mismo billete.",
+        f"  Equipaje facturado: NO VERIFICADO (revisar tarifa final)",
         f"  Link:    {f.get('link', 'N/A')}",
     ])
 
@@ -468,10 +520,40 @@ def format_telegram_message(flights, threshold, config):
         lines.append(
             f"<b>#{i} €{f['price_pp']:.0f}/pp (€{f['price_total']:.0f} tot)</b>\n"
             f"{f['dep_date']}-{f['ret_date']} ({f['nights']}n)\n"
-            f"Da: {f['dep_airport']} | {f['airline']}\n"
+            f"Da: {f['dep_airport']} → {f['dest_airport']} | {f['airline']}\n"
             f"{f['duration']} | {stops_str}\n"
+            f"<i>Regreso consultado aparte; mismo billete no verificado.</i>\n"
+            f"<i>Equipaje facturado: no verificado</i>\n"
         )
     return "\n".join(lines)
+
+
+def select_search_jobs(jobs, limit, cursor_path):
+    """Choose a bounded, rotating slice of search jobs for this run."""
+    if not jobs:
+        return [], 0, ""
+    signature = hashlib.sha256(
+        json.dumps(jobs, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    cursor = 0
+    try:
+        state = json.loads(cursor_path.read_text(encoding="utf-8"))
+        if state.get("signature") == signature:
+            cursor = int(state.get("cursor", 0)) % len(jobs)
+    except (OSError, ValueError, TypeError, AttributeError):
+        cursor = 0
+
+    limit = max(1, min(int(limit), len(jobs)))
+    selected = [jobs[(cursor + index) % len(jobs)] for index in range(limit)]
+    next_cursor = (cursor + limit) % len(jobs)
+    return selected, next_cursor, signature
+
+
+def save_search_cursor(cursor_path, next_cursor, signature):
+    cursor_path.write_text(
+        json.dumps({"cursor": next_cursor, "signature": signature}, indent=2),
+        encoding="utf-8",
+    )
 
 
 def main():
@@ -479,7 +561,53 @@ def main():
     config = load_config()
     route = _route_label(config)
     log(f"Avvio monitoraggio voli {route}")
-    log("Fonte: Google Flights (Playwright)")
+    log("Fonti: Google Flights + feed pubblici di offerte")
+
+    # Deal sites are scanned independently from flight-date availability.
+    feed_items, feed_status = scan_deal_feeds(
+        config, DEAL_FEED_STATE_PATH, logger=log
+    )
+    for status in feed_status:
+        if status["status"] == "ok":
+            log(
+                f"RSS {status['source']}: {status['items_checked']} "
+                f"pubblicazioni controllate, {status['matches']} corrispondenze nuove"
+            )
+        else:
+            log(f"RSS {status['source']}: non disponibile - {status.get('error', 'errore')}")
+
+    if feed_items:
+        log(f"Possibili offerte da verificare: {len(feed_items)}")
+        if send_telegram(config, format_deal_alert(feed_items)):
+            mark_items_seen(DEAL_FEED_STATE_PATH, feed_items)
+            log("Pubblicazioni RSS salvate come notificate")
+        else:
+            log("Le pubblicazioni RSS restano in attesa di notifica Telegram")
+
+    # Optional IMAP bridge for price-alert emails from exact approved senders.
+    email_items, email_ids, email_status = poll_email_alerts(
+        config, EMAIL_ALERT_STATE_PATH, logger=log
+    )
+    if email_status["status"] == "ok":
+        log(
+            f"IMAP solo lectura: {email_status['checked']} correos revisados, "
+            f"{email_status['matches']} alertas de vuelos nuevas"
+        )
+    elif email_status["status"] not in {"disabled"}:
+        log(f"IMAP: {email_status.get('reason', email_status['status'])}")
+
+    if email_items:
+        log(f"Alertas de precio recibidas por correo: {len(email_items)}")
+        if send_telegram(config, format_email_alert(email_items)):
+            mark_email_items_seen(EMAIL_ALERT_STATE_PATH, email_ids)
+            log("Alertas de correo guardadas como notificadas")
+        else:
+            log("Las alertas de correo quedan pendientes de notificación Telegram")
+
+    # Automated Google Flights browsing stays off unless deliberately enabled.
+    if not config.get("enable_google_flights_scraper", False):
+        log("Búsqueda automática de Google Flights desactivada; solo se revisaron RSS y correo.")
+        return
 
     threshold = config["price_threshold_pp"]
     delay = config.get("delay_between_searches", 4)
@@ -497,90 +625,123 @@ def main():
         return
 
     origins = config["origins"]
-    outbound_searches = len(date_pairs) * len(origins)
+    destinations = get_destinations(config)
+    if not destinations:
+        log("Nessuna destinazione configurata (usa destinations o destination)")
+        return
 
-    # Raccogli date di ritorno uniche per cercare i voli di ritorno
-    unique_returns = {}  # (ret_date, origin) → return_info
-    for dep_date, ret_date, nights in date_pairs:
-        for origin in origins:
-            unique_returns[(ret_date, origin)] = None
+    # Create all route/date combinations, then process a small rotating batch.
+    jobs = [
+        (origin, destination, dep_date, ret_date, nights)
+        for origin in origins
+        for destination in destinations
+        for dep_date, ret_date, nights in date_pairs
+    ]
+    selected_jobs, next_cursor, job_signature = select_search_jobs(
+        jobs,
+        config.get("max_round_trip_combinations_per_run", 12),
+        SEARCH_CURSOR_PATH,
+    )
+    outbound_searches = len(selected_jobs)
 
+    unique_returns = {
+        (destination, ret_date, origin): None
+        for origin, destination, _dep_date, ret_date, _nights in selected_jobs
+    }
     return_searches = len(unique_returns)
     total_searches = outbound_searches + return_searches
-    est_minutes = (total_searches * (delay + 15)) // 60
+    est_minutes = (total_searches * (delay + 30)) // 60
 
+    log(
+        f"Combinaciones seleccionadas en este ciclo: {outbound_searches} "
+        f"(total en calendario: {len(jobs)})"
+    )
     log(f"Ricerche: {outbound_searches} andate + {return_searches} ritorni = {total_searches} totali")
-    log(f"Tempo stimato: ~{est_minutes} minuti")
+    log(f"Tempo massimo stimato: ~{est_minutes} minuti")
 
-    # FASE 1: Cerca voli di andata (round-trip per avere i prezzi A/R)
-    log(f"\n--- FASE 1: Ricerca voli andata (prezzi A/R) ---")
+    # FASE 1: prices for selected round-trip combinations.
+    log("\n--- FASE 1: Ricerca prezzi A/R ---")
     all_flights = []
     search_count = 0
     errors = 0
 
-    for origin in origins:
-        for dep_date, ret_date, nights in date_pairs:
-            search_count += 1
-            dep_fmt = datetime.strptime(dep_date, "%Y-%m-%d").strftime("%d/%m")
-            log(f"  [{search_count}/{outbound_searches}] {get_airport_name(origin)} {dep_fmt} ({nights}n)...")
+    for origin, destination, dep_date, ret_date, nights in selected_jobs:
+        search_count += 1
+        dep_fmt = datetime.strptime(dep_date, "%Y-%m-%d").strftime("%d/%m")
+        log(
+            f"  [{search_count}/{outbound_searches}] {get_airport_name(origin)} → "
+            f"{get_airport_name(destination)} {dep_fmt} ({nights}n)..."
+        )
 
-            result = run_search(
-                flight_data=[
-                    FlightData(date=dep_date, from_airport=origin, to_airport=config["destination"]),
-                    FlightData(date=ret_date, from_airport=config["destination"], to_airport=origin),
-                ],
-                trip="round-trip",
-                adults=config["adults"],
+        result = run_search(
+            flight_data=[
+                FlightData(date=dep_date, from_airport=origin, to_airport=destination),
+                FlightData(date=ret_date, from_airport=destination, to_airport=origin),
+            ],
+            trip="round-trip",
+            adults=config["adults"],
+        )
+        if result and result.flights:
+            flights = process_results(
+                result, origin, destination, dep_date, ret_date, nights, config
             )
-            if result and result.flights:
-                flights = process_results(result, origin, dep_date, ret_date, nights, config)
-                all_flights.extend(flights)
-                log(f"    → {len(flights)} voli validi (di {len(result.flights)} totali)")
-            elif result and not result.flights:
-                log(f"    → 0 voli trovati")
-            else:
-                errors += 1
+            all_flights.extend(flights)
+            log(f"    → {len(flights)} voli validi (di {len(result.flights)} totali)")
+        elif result and not result.flights:
+            log("    → 0 voli trovati")
+        else:
+            errors += 1
 
-            if search_count < total_searches:
-                time.sleep(delay)
+        if search_count < outbound_searches:
+            time.sleep(delay)
 
-    # FASE 2: Cerca dettagli voli di ritorno
-    log(f"\n--- FASE 2: Ricerca dettagli ritorni ---")
+    # FASE 2: search selected return legs once per unique destination/date/origin.
+    log("\n--- FASE 2: Ricerca dettagli ritorni ---")
     ret_count = 0
-    for (ret_date, origin) in unique_returns:
+    for destination, ret_date, origin in unique_returns:
         ret_count += 1
         ret_fmt = datetime.strptime(ret_date, "%Y-%m-%d").strftime("%d/%m")
-        log(f"  [{ret_count}/{return_searches}] Ritorno {ret_fmt} {config['destination']}→{origin}...")
+        log(
+            f"  [{ret_count}/{return_searches}] Ritorno {ret_fmt} "
+            f"{get_airport_name(destination)} → {get_airport_name(origin)}..."
+        )
 
-        ret_info = search_return_flights(config["destination"], origin, ret_date, config["adults"], config)
+        ret_info = search_return_flights(
+            destination, origin, ret_date, config["adults"], config
+        )
         if ret_info:
-            unique_returns[(ret_date, origin)] = ret_info
+            unique_returns[(destination, ret_date, origin)] = ret_info
             log(f"    → {ret_info['ret_airline']} | {ret_info['ret_duration']} | {ret_info['ret_stops_detail']}")
         else:
-            log(f"    → Nessun ritorno trovato")
+            log("    → Nessun ritorno trovato")
 
         if ret_count < return_searches:
             time.sleep(delay)
 
-    # Arricchisci i voli con i dettagli del ritorno
+    # Enrich round-trip offers with separate return-leg details.
     for f in all_flights:
         ret_date_raw = datetime.strptime(f["ret_date"], "%d/%m/%Y").strftime("%Y-%m-%d")
-        ret_info = unique_returns.get((ret_date_raw, f["origin_code"]))
+        ret_info = unique_returns.get(
+            (f["destination_code"], ret_date_raw, f["origin_code"])
+        )
         if ret_info:
             f.update(ret_info)
         else:
-            f["ret_airline"] = f["airline"]  # fallback: stessa compagnia
+            f["ret_airline"] = f["airline"]
             f["ret_departure"] = ""
             f["ret_arrival"] = ""
             f["ret_duration"] = "N/D"
             f["ret_stops"] = f["stops"]
             f["ret_stops_detail"] = f["stops_detail"]
 
+    # Advance only after the selected searches have been completed.
+    save_search_cursor(SEARCH_CURSOR_PATH, next_cursor, job_signature)
+
     # Rimuovi duplicati
     seen = set()
     unique_flights = []
     for f in all_flights:
-        key = (f["price_total"], f["dep_date"], f["ret_date"], f["dep_airport"], f["airline"])
+        key = (f["price_total"], f["dep_date"], f["ret_date"], f["dep_airport"], f["destination_code"], f["airline"])
         if key not in seen:
             seen.add(key)
             unique_flights.append(f)

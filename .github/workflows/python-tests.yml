@@ -1,0 +1,33 @@
+name: Python tests
+
+on:
+  push:
+    branches:
+      - feature/rss-deal-alerts
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Check the pinned flight URL builder
+        run: |
+          python -c "from fast_flights import FlightData, Passengers; from fast_flights.filter import TFSData; from scraper import build_url; q = TFSData.from_interface(flight_data=[FlightData(date='2027-03-01', from_airport='FRA', to_airport='EZE')], trip='one-way', passengers=Passengers(adults=1), seat='economy'); assert q.as_b64(); url = build_url([FlightData(date='2027-03-01', from_airport='FRA', to_airport='EZE')], 'one-way', Passengers(adults=1)); assert url.startswith('https://www.google.com/travel/flights?'); print('fast-flights v2.2 link builder OK')"
+      - name: Compile Python files
+        run: python -m py_compile monitor.py scraper.py deal_sources.py email_alerts.py save_imap_credentials.py test_deal_sources.py test_email_alerts.py
+      - name: Run unit tests
+        run: python -m unittest -v test_deal_sources.py test_email_alerts.py
