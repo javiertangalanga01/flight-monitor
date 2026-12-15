@@ -87,7 +87,7 @@ def _decode_part(headers: bytes, body: bytes) -> str:
     return re.sub(r"\s+", " ", str(payload)).strip()
 
 
-def read_message_text(connection, uid: bytes) -> dict | None:
+def read_message_text(connection, uid: bytes, allowed_senders: set[str] | None = None) -> dict | None:
     """Read allowlist-checkable headers and one safe text part for a message.
 
     Multipart messages are accepted only when their first MIME part is
@@ -108,6 +108,18 @@ def read_message_text(connection, uid: bytes) -> dict | None:
     date_header = str(headers.get("Date", "")).strip()
     message_id = str(headers.get("Message-ID", "")).strip()
     root_type = headers.get_content_type().casefold()
+
+    header_record = {
+        "sender": sender,
+        "subject": subject,
+        "date": date_header,
+        "message_id": message_id,
+        "uid": uid.decode("ascii", errors="ignore"),
+    }
+    # Reject senders from headers alone. Do not fetch any message body for
+    # addresses that have not been explicitly allowlisted.
+    if allowed_senders is not None and sender not in allowed_senders:
+        return {**header_record, "body": "", "authorized": False}
 
     if headers.get_content_disposition() == "attachment" or headers.get_filename():
         return None
@@ -133,12 +145,9 @@ def read_message_text(connection, uid: bytes) -> dict | None:
         return None
 
     return {
-        "sender": sender,
-        "subject": subject,
-        "date": date_header,
-        "message_id": message_id,
+        **header_record,
         "body": body[:1600],
-        "uid": uid.decode("ascii", errors="ignore"),
+        "authorized": True,
     }
 
 
@@ -230,7 +239,7 @@ def poll_email_alerts(config: dict, state_path: Path, logger=None) -> tuple[list
                 continue
 
             try:
-                message = read_message_text(connection, uid)
+                message = read_message_text(connection, uid, allowed_senders)
             except Exception:
                 status["skipped"] += 1
                 processed_ids.append(identifier)
@@ -241,7 +250,7 @@ def poll_email_alerts(config: dict, state_path: Path, logger=None) -> tuple[list
                 processed_ids.append(identifier)
                 continue
 
-            if message["sender"] not in allowed_senders:
+            if not message.get("authorized", True):
                 status["skipped"] += 1
                 processed_ids.append(identifier)
                 continue
