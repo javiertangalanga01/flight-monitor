@@ -46,9 +46,7 @@ if ($LASTEXITCODE -ne 0) { throw "Could not update pip." }
 & $VenvPython -m pip install -r "requirements.txt"
 if ($LASTEXITCODE -ne 0) { throw "Could not install project requirements." }
 
-Write-Host "Installing the Chromium browser used by Playwright..."
-& $VenvPython -m playwright install chromium
-if ($LASTEXITCODE -ne 0) { throw "Could not install Chromium." }
+Write-Host "Browser automation is disabled by default; only the RSS reader is installed."
 
 $ConfigPath = Join-Path $Root "config.json"
 if (-not (Test-Path $ConfigPath)) {
