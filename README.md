@@ -20,7 +20,7 @@ Get Telegram alerts for public deal-site posts and flight results below your con
 - Windows 10/11, macOS, or Linux
 - Internet connection
 - Telegram bot token and chat ID for Telegram alerts (optional until you configure alerts)
-- A Gmail App Password only if you choose to enable email alerts
+- A dedicated Gmail inbox and its App Password only if you choose to enable email-alert reading
 
 ## Quick Start
 
@@ -68,7 +68,11 @@ All settings are in `config.json` (created from `config.example.json` on first r
 | `deal_feed_lookback_hours` | Ignore RSS posts older than this window | `168` |
 | `deal_feed_max_alerts` | Maximum RSS items per Telegram message | `5` |
 | `telegram_bot_token` / `telegram_chat_id` | Telegram bot credentials (keep private) | `""` / `""` |
-| `email_to`, `email_from`, `email_app_password` | Optional email alert settings | leave blank to disable |
+| `email_to`, `email_from`, `email_app_password` | Optional outgoing email notifications | leave blank to disable |
+| `imap_alerts_enabled` | Read price alerts from dedicated Gmail inbox | `false` (default) |
+| `imap_allowed_senders` | Exact sender addresses permitted to trigger Telegram alerts | `[]` until configured |
+| `imap_lookback_days` | How far back to inspect new email | `14` |
+| `imap_max_messages_per_poll` | Maximum recent emails inspected per check | `30` |
 | `enable_google_flights_scraper` | Browser-based Google Flights access | `false` (default; intentionally disabled)
 
 ### Environment Variables
@@ -83,6 +87,8 @@ Secrets can also be set via environment variables (they override `config.json`):
 | `FLIGHT_EMAIL_PASSWORD` | `email_app_password` |
 | `FLIGHT_TELEGRAM_TOKEN` | `telegram_bot_token` |
 | `FLIGHT_TELEGRAM_CHAT_ID` | `telegram_chat_id` |
+| `FLIGHT_IMAP_USERNAME` | Dedicated IMAP mailbox username (optional override) |
+| `FLIGHT_IMAP_PASSWORD` | Dedicated IMAP app password (optional override) |
 
 ## Optional email alerts
 
@@ -140,19 +146,71 @@ The feed reader uses HTTPS, an explicit source-host allowlist, bounded response 
 
 The existing Google Flights Playwright scraper is retained as a separate, optional component, but `enable_google_flights_scraper` defaults to `false`. This is deliberate: before enabling automated browser access, check the website's current terms and robots rules. If disabled, the program checks only the configured RSS sources and exits without opening Google Flights. No automated Google Flights search is performed by the default setup.
 
+## Dedicated inbox for metasearcher price alerts
+
+This optional bridge reads price-alert emails from a separate Gmail account and forwards a short notification to Telegram. It is **off by default** and does not use your personal mailbox.
+
+### One-time setup
+
+1. Create a new Gmail account used only for flight alerts. Do not use your everyday account.
+2. Enable Google 2-Step Verification on that account.
+3. In the Google Account security settings, create an App Password for this dedicated mailbox. Google says App Passwords require 2-Step Verification and are a less-secure compatibility option; use them only for this isolated inbox. If Google does not offer the option, do not weaken account security to force it.
+4. On your Windows computer, run:
+
+```powershell
+.\.venv\Scripts\python.exe save_imap_credentials.py
+```
+
+The password input is hidden. The script stores the credentials in the operating system's credential vault; it never writes them to `config.json` or to Git. To remove the saved credentials later, run:
+
+```powershell
+.\.venv\Scripts\python.exe save_imap_credentials.py --delete
+```
+
+5. Create price alerts in the travel sites you choose, and set their notification destination to this dedicated Gmail address. Skyscanner and KAYAK document their own email price-alert features.
+6. When the first alert from a service arrives, inspect its exact sender address in Gmail. Add only that exact address to `imap_allowed_senders` in your local `config.json`, then set `imap_alerts_enabled` to `true`.
+
+Example local configuration (use the actual sender addresses shown in your own inbox):
+
+```json
+{
+  "imap_alerts_enabled": true,
+  "imap_allowed_senders": [
+    "price-alerts@example.com"
+  ],
+  "imap_lookback_days": 14,
+  "imap_max_messages_per_poll": 30
+}
+```
+
+### Read-only and privacy safeguards
+
+- Connects only to Gmail's IMAP server over TLS on port 993.
+- Opens INBOX in IMAP read-only mode and uses `BODY.PEEK`; it does not mark mail as read, move, delete, send, or change messages.
+- Fetches headers and only the first simple text MIME part, with an 8 KB body limit. Nested/unsupported MIME parts are skipped. Attachments are never fetched.
+- Requires an exact sender-address allowlist before forwarding anything.
+- Filters for flight-related text and Argentina/Buenos Aires/Rosario, strips URLs from the preview, and forwards only the subject plus a short excerpt.
+- Keeps only hashed message identifiers locally for deduplication; it does not save whole emails.
+- If Telegram does not accept a notification, the matching email remains eligible for a later retry.
+
+**Credential boundary:** IMAP access is read-only in this program, but a Google App Password is not a provider-issued, read-only OAuth token. It is a mail-app credential for that dedicated Google account. This is why the mailbox should contain only price alerts and nothing personal. Never put the App Password in GitHub or send it to ChatGPT.
+
+Google documents that IMAP is always enabled for personal Gmail accounts and that App Passwords require 2-Step Verification. See the [Gmail IMAP help](https://support.google.com/mail/answer/7126229) and [Google App Password help](https://support.google.com/accounts/answer/185833).
+
 ## Metasearcher alerts
 
-For metasearchers that do not provide an open, free API or RSS feed, prefer their own alert feature rather than crawling their search pages. Examples to investigate include Skyscanner, KAYAK, Trabber, Turismocity and Despegar. This repository does not yet read those alert emails; an optional email-forwarding connector would require a dedicated mailbox and explicit local configuration.
+For metasearchers that do not provide an open, free API or RSS feed, prefer their own alert feature rather than crawling their search pages. Examples to investigate include Skyscanner, KAYAK, Trabber, Turismocity and Despegar. The optional dedicated-Gmail IMAP reader described above can relay approved alert emails; it does not crawl metasearch pages or automatically create the alerts.
 
 ## How It Works
 
 1. Checks the configured public deal feeds and sends new Argentina-related flight-deal posts to Telegram as unverified leads.
-2. Generates departure/return date combinations based on your configuration.
-3. If (and only if) Google Flights browser access has been explicitly enabled in the local configuration, searches a limited batch of round-trip combinations and rotates through the full list between runs.
-4. If that optional search is enabled, searches return-leg details for the selected combinations.
-5. Filters by maximum stops, removes duplicates, and sorts by price.
-6. If optional Google Flights results are found below the threshold, sends an email, Telegram message, and desktop notification where supported.
-7. Saves price history to `price_history.jsonl` and deal records to `deals.txt`.
+2. Checks the dedicated Gmail inbox in read-only mode (only when enabled and only for exact approved senders).
+3. Generates departure/return date combinations based on your configuration.
+4. If (and only if) Google Flights browser access has been explicitly enabled in the local configuration, searches a limited batch of round-trip combinations and rotates through the full list between runs.
+5. If that optional search is enabled, searches return-leg details for the selected combinations.
+6. Filters by maximum stops, removes duplicates, and sorts by price.
+7. If optional Google Flights results are found below the threshold, sends a Telegram message and optional desktop notification.
+8. Saves price history to `price_history.jsonl` and deal records to `deals.txt`.
 
 The example configuration is set to Germany → Buenos Aires (EZE/AEP) or Rosario (ROS), departures in March 2027, 12–17 nights, one adult, up to three stops, and up to 12 round-trip combinations per run. It checks every six hours. Google Flights browser access is disabled, so the default setup currently runs RSS deal discovery only; the route/date settings are ready for any later, permitted fare-search integration.
 
@@ -161,8 +219,8 @@ The example configuration is set to Germany → Buenos Aires (EZE/AEP) or Rosari
 ## Local testing
 
 ```powershell
-.\.venv\Scripts\python.exe -m py_compile monitor.py deal_sources.py test_deal_sources.py
-.\.venv\Scripts\python.exe -m unittest -v test_deal_sources.py
+.\.venv\Scripts\python.exe -m py_compile monitor.py deal_sources.py email_alerts.py save_imap_credentials.py test_deal_sources.py test_email_alerts.py
+.\.venv\Scripts\python.exe -m unittest -v test_deal_sources.py test_email_alerts.py
 ```
 
 ## License
