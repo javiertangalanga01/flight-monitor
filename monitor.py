@@ -360,6 +360,12 @@ def send_heartbeat_email(config, best_price, total_flights):
         return
 
     route = _route_label(config)
+    # Browser-based Google Flights access is intentionally opt-in. The RSS
+    # discovery path remains usable without navigating/searching Google Flights.
+    if not config.get("enable_google_flights_scraper", False):
+        log("Búsqueda automática de Google Flights desactivada por defecto; se revisaron solo las fuentes RSS.")
+        return
+
     threshold = config["price_threshold_pp"]
 
     msg = MIMEMultipart("alternative")
