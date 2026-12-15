@@ -71,10 +71,8 @@ source "$VENV_DIR/bin/activate"
 pip install -q -r "$SCRIPT_DIR/requirements.txt"
 echo "  ✓ Dipendenze installate"
 
-# 2b. Playwright browser
-echo "→ Installo Chromium per Playwright..."
-"$VENV_DIR/bin/python3" -m playwright install chromium
-echo "  ✓ Chromium installato"
+# Browser automation is optional and is intentionally not installed by default.
+echo "→ Installazione base: solo fonti RSS pubbliche (browser automatico disattivato)."
 
 # 3. Test rapido
 echo ""
