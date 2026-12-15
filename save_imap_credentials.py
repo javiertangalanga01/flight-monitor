@@ -34,7 +34,7 @@ def main() -> int:
         print("For this initial version, use a separate @gmail.com account.")
         return 2
 
-    password = re.sub(r"\\s+", "", getpass.getpass("Google App Password (input hidden): "))
+    password = re.sub(r"\s+", "", getpass.getpass("Google App Password (input hidden): "))
     if len(password) != 16:
         print("The Google App Password should contain 16 characters.")
         return 2
