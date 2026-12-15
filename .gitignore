@@ -17,3 +17,6 @@ deals.txt
 # RSS deal discovery state
 .deal_feed_seen.json
 .search_cursor.json
+
+# Windows virtual environment
+.venv/
