@@ -34,11 +34,14 @@ try:
 except ImportError:
     requests = None
 
+from deal_sources import scan_deal_feeds, mark_items_seen, format_deal_alert
+
 CONFIG_PATH = SCRIPT_DIR / "config.json"
 EXAMPLE_CONFIG_PATH = SCRIPT_DIR / "config.example.json"
 HISTORY_PATH = SCRIPT_DIR / "price_history.jsonl"
 LOG_PATH = SCRIPT_DIR / "monitor.log"
 LAST_ALERT_PATH = SCRIPT_DIR / ".last_alert"
+DEAL_FEED_STATE_PATH = SCRIPT_DIR / ".deal_feed_seen.json"
 
 # Nomi aeroporti noti (estendibili)
 KNOWN_AIRPORTS = {
@@ -281,22 +284,32 @@ def send_macos_notification(title, message):
 
 
 def send_telegram(config, message):
+    """Send Telegram message and report whether Telegram accepted it."""
     if not requests:
-        return
+        log("Telegram non disponibile: installa le dipendenze")
+        return False
     token = config.get("telegram_bot_token", "")
     chat_id = config.get("telegram_chat_id", "")
     if not token or not chat_id:
-        return
+        log("Telegram non configurato: token o chat ID mancante")
+        return False
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     try:
-        requests.post(url, json={
+        response = requests.post(url, json={
             "chat_id": chat_id,
             "text": message,
             "parse_mode": "HTML",
+            "disable_web_page_preview": True,
         }, timeout=10)
+        response.raise_for_status()
+        payload = response.json()
+        if not payload.get("ok"):
+            raise RuntimeError("Telegram API did not accept the message")
         log("Notifica Telegram inviata")
+        return True
     except Exception as e:
         log(f"Errore Telegram: {e}")
+        return False
 
 
 def _route_label(config):
@@ -479,7 +492,28 @@ def main():
     config = load_config()
     route = _route_label(config)
     log(f"Avvio monitoraggio voli {route}")
-    log("Fonte: Google Flights (Playwright)")
+    log("Fonti: Google Flights + feed pubblici di offerte")
+
+    # Deal sites are scanned independently from flight-date availability.
+    feed_items, feed_status = scan_deal_feeds(
+        config, DEAL_FEED_STATE_PATH, logger=log
+    )
+    for status in feed_status:
+        if status["status"] == "ok":
+            log(
+                f"RSS {status['source']}: {status['items_checked']} "
+                f"pubblicazioni controllate, {status['matches']} corrispondenze nuove"
+            )
+        else:
+            log(f"RSS {status['source']}: non disponibile - {status.get('error', 'errore')}")
+
+    if feed_items:
+        log(f"Possibili offerte da verificare: {len(feed_items)}")
+        if send_telegram(config, format_deal_alert(feed_items)):
+            mark_items_seen(DEAL_FEED_STATE_PATH, feed_items)
+            log("Pubblicazioni RSS salvate come notificate")
+        else:
+            log("Le pubblicazioni RSS restano in attesa di notifica Telegram")
 
     threshold = config["price_threshold_pp"]
     delay = config.get("delay_between_searches", 4)
