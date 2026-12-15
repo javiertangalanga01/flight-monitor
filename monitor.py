@@ -189,14 +189,14 @@ def generate_date_pairs(config):
 
 
 def parse_stops(stops_str):
-    """Parsa il numero di scali da stringa."""
+    """Parse stops; unknown values are rejected rather than called nonstop."""
     if not stops_str:
-        return 0
+        return 99
     s = stops_str.lower()
-    if "nonstop" in s or "dirett" in s:
+    if any(term in s for term in ("nonstop", "non-stop", "direct", "dirett", "sin escalas")):
         return 0
     match = re.search(r"(\d+)", s)
-    return int(match.group(1)) if match else 0
+    return int(match.group(1)) if match else 99
 
 
 def run_search(flight_data, trip, adults, currency="EUR"):
@@ -298,10 +298,16 @@ def save_history(results):
 
 
 def send_macos_notification(title, message):
+    """Show a desktop notification only on macOS."""
+    if sys.platform != "darwin":
+        return
     escaped_msg = message.replace('"', '\\"').replace("'", "\\'")
     escaped_title = title.replace('"', '\\"')
     script = f'display notification "{escaped_msg}" with title "{escaped_title}" sound name "Glass"'
-    subprocess.run(["osascript", "-e", script], capture_output=True)
+    try:
+        subprocess.run(["osascript", "-e", script], capture_output=True, check=False)
+    except OSError as exc:
+        log(f"Notifica macOS non disponibile: {exc}")
 
 
 def send_telegram(config, message):
@@ -416,6 +422,7 @@ def send_email(config, flights, threshold):
             f"           {f['airline']} | {f['duration']} | {out_stops}\n"
             f"   RITORNO {f['ret_date']}  {f['dest_airport']} → {f['dep_airport']}\n"
             f"           {f.get('ret_airline', '?')} | {f.get('ret_duration', '?')} | {ret_stops}\n"
+            f"   Atención: los detalles del regreso se buscaron por separado; no confirman el mismo billete.\n"
             f"   {f['nights']} notti | Equipaje facturado: no verificado\n"
             f"   {f.get('link', '')}\n"
         )
@@ -447,6 +454,7 @@ def send_email(config, flights, threshold):
                     <div style="color:#666;font-size:13px;">{f.get('ret_airline', '?')} | {f.get('ret_duration', '?')} | {ret_stops}</div>
                 </div>
                 <div style="font-size:12px;color:#888;margin-bottom:8px;">{f['nights']} notti · Equipaje facturado no verificado</div>
+                <div style="font-size:11px;color:#888;margin-bottom:8px;">Los datos del regreso se consultaron por separado; podrían no corresponder al mismo billete.</div>
                 <a href="{link}" style="display:inline-block;background:#1a73e8;color:white;padding:6px 14px;border-radius:4px;text-decoration:none;font-size:13px;">Vedi e prenota su Google Flights →</a>
             </td>
         </tr>"""
@@ -490,6 +498,7 @@ def format_flight_text(f, index, config):
         f"           {f['airline']} | {f['duration']} | {out_stops}",
         f"  RITORNO  {f['ret_date']}  {dest_name} → {f['dep_airport']}",
         f"           {f.get('ret_airline', '?')} | {f.get('ret_duration', '?')} | {ret_stops}",
+        f"  Regreso consultado por separado: no confirma el mismo billete.",
         f"  Equipaje facturado: NO VERIFICADO (revisar tarifa final)",
         f"  Link:    {f.get('link', 'N/A')}",
     ])
@@ -505,6 +514,7 @@ def format_telegram_message(flights, threshold, config):
             f"{f['dep_date']}-{f['ret_date']} ({f['nights']}n)\n"
             f"Da: {f['dep_airport']} → {f['dest_airport']} | {f['airline']}\n"
             f"{f['duration']} | {stops_str}\n"
+            f"<i>Regreso consultado aparte; mismo billete no verificado.</i>\n"
             f"<i>Equipaje facturado: no verificado</i>\n"
         )
     return "\n".join(lines)
@@ -698,7 +708,7 @@ def main():
     seen = set()
     unique_flights = []
     for f in all_flights:
-        key = (f["price_total"], f["dep_date"], f["ret_date"], f["dep_airport"], f["airline"])
+        key = (f["price_total"], f["dep_date"], f["ret_date"], f["dep_airport"], f["destination_code"], f["airline"])
         if key not in seen:
             seen.add(key)
             unique_flights.append(f)
