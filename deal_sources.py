@@ -24,7 +24,6 @@ ALLOWED_FEED_HOSTS = {
     "mydealz.de",
     "travel-dealz.de",
     "travel-dealz.com",
-    "urlaubspiraten.de",
     "fly4free.com",
 }
 MAX_FEED_BYTES = 2 * 1024 * 1024
@@ -41,11 +40,6 @@ DEFAULT_FEEDS = [
     {
         "name": "Travel-Dealz.com",
         "url": "https://travel-dealz.com/feed/",
-        "enabled": True,
-    },
-    {
-        "name": "Urlaubspiraten",
-        "url": "https://www.urlaubspiraten.de/feed",
         "enabled": True,
     },
     {
@@ -114,11 +108,22 @@ def _local_name(tag: str) -> str:
 def _child_text(element: ET.Element, names: set[str]) -> str:
     for child in list(element):
         if _local_name(child.tag) in names:
-            if child.text:
-                return child.text.strip()
-            href = child.attrib.get("href")
-            if href:
-                return href.strip()
+            value = "".join(child.itertext()).strip()
+            if value:
+                return value
+    return ""
+
+
+def _child_link(element: ET.Element) -> str:
+    for child in list(element):
+        if _local_name(child.tag) == "link":
+            relation = child.attrib.get("rel", "alternate").lower()
+            if relation in {"", "alternate"}:
+                href = child.attrib.get("href", "").strip()
+                if href:
+                    return href
+                if child.text and child.text.strip():
+                    return child.text.strip()
     return ""
 
 
@@ -157,16 +162,35 @@ def _fetch_feed(url: str) -> bytes:
     if not _safe_feed_url(url):
         raise ValueError("Feed URL is not HTTPS or is not on the allowlist")
 
-    with requests.get(
-        url,
-        headers={"User-Agent": "FlightMonitor-RSS/1.0 (personal use; RSS reader)"},
-        timeout=REQUEST_TIMEOUT,
-        stream=True,
-        allow_redirects=True,
-    ) as response:
-        response.raise_for_status()
-        if not _safe_feed_url(response.url):
-            raise ValueError("Feed redirected outside the allowlist")
+    from urllib.parse import urljoin
+
+    current_url = url
+    headers = {"User-Agent": "FlightMonitor-RSS/1.0 (personal use; RSS reader)"}
+    response = None
+    try:
+        # Validate each redirect before following it.
+        for _ in range(4):
+            response = requests.get(
+                current_url,
+                headers=headers,
+                timeout=REQUEST_TIMEOUT,
+                stream=True,
+                allow_redirects=False,
+            )
+            if response.status_code in {301, 302, 303, 307, 308}:
+                location = response.headers.get("Location", "")
+                response.close()
+                if not location:
+                    raise ValueError("Feed redirect did not include a Location")
+                current_url = urljoin(current_url, location)
+                if not _safe_feed_url(current_url):
+                    raise ValueError("Feed redirected outside the HTTPS allowlist")
+                response = None
+                continue
+            response.raise_for_status()
+            break
+        else:
+            raise ValueError("Too many feed redirects")
 
         chunks = []
         total = 0
@@ -178,10 +202,15 @@ def _fetch_feed(url: str) -> bytes:
                 raise ValueError("Feed exceeded the 2 MB safety limit")
             chunks.append(chunk)
         return b"".join(chunks)
+    finally:
+        if response is not None:
+            response.close()
 
 
 def parse_feed(xml_bytes: bytes, source_name: str) -> list[dict]:
     """Parse RSS 2.0 or Atom entries into small, plain-text records."""
+    if re.search(br"<!\s*(DOCTYPE|ENTITY)\b", xml_bytes, re.IGNORECASE):
+        raise ValueError("Feed contains a forbidden DTD/entity declaration")
     root = ET.fromstring(xml_bytes)
     nodes = [
         node for node in root.iter()
@@ -191,7 +220,7 @@ def parse_feed(xml_bytes: bytes, source_name: str) -> list[dict]:
     records = []
     for node in nodes:
         title = _plain_text(_child_text(node, {"title"}))
-        link = _child_text(node, {"link"})
+        link = _child_link(node) or _child_text(node, {"link"})
         guid = _child_text(node, {"guid", "id"})
         description = _plain_text(
             _child_text(node, {"description", "summary", "encoded", "content"})
@@ -203,7 +232,14 @@ def parse_feed(xml_bytes: bytes, source_name: str) -> list[dict]:
 
         if not link:
             link = guid if guid.startswith("https://") else ""
-        if not title or not link:
+        try:
+            link_parts = urlparse(link)
+        except ValueError:
+            continue
+        if (
+            not title or link_parts.scheme != "https"
+            or not link_parts.hostname or link_parts.username or link_parts.password
+        ):
             continue
 
         stable_key = guid or link or f"{title}|{published_raw}"
