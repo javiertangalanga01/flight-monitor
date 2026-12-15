@@ -394,7 +394,6 @@ def send_email(config, flights, threshold):
         return
 
     route = _route_label(config)
-    dest_name = get_airport_name(config.get("destination", ""))
 
     msg = MIMEMultipart("alternative")
     msg["Subject"] = f"Volo {route} da €{flights[0]['price_pp']:.0f}/persona!"
@@ -413,11 +412,11 @@ def send_email(config, flights, threshold):
         ret_stops = "Diretto" if f.get("ret_stops", 0) == 0 else f"{f.get('ret_stops', '?')} scalo"
         text_lines.append(
             f"#{i} €{f['price_pp']:.0f}/pp A/R (€{f['price_total']:.0f} totale per {config['adults']})\n"
-            f"   ANDATA  {f['dep_date']}  {f['dep_airport']} → {dest_name}\n"
+            f"   ANDATA  {f['dep_date']}  {f['dep_airport']} → {f['dest_airport']}\n"
             f"           {f['airline']} | {f['duration']} | {out_stops}\n"
-            f"   RITORNO {f['ret_date']}  {dest_name} → {f['dep_airport']}\n"
+            f"   RITORNO {f['ret_date']}  {f['dest_airport']} → {f['dep_airport']}\n"
             f"           {f.get('ret_airline', '?')} | {f.get('ret_duration', '?')} | {ret_stops}\n"
-            f"   {f['nights']} notti\n"
+            f"   {f['nights']} notti | Equipaje facturado: no verificado\n"
             f"   {f.get('link', '')}\n"
         )
     text_lines.append(f"\n-- Flight Monitor {route}")
@@ -434,20 +433,20 @@ def send_email(config, flights, threshold):
             <td style="padding:14px;text-align:center;vertical-align:top;">
                 <div style="font-size:28px;font-weight:bold;color:#2e7d32;">€{f['price_pp']:.0f}</div>
                 <div style="font-size:11px;color:#888;">/persona A/R</div>
-                <div style="font-size:11px;color:#aaa;margin-top:2px;">€{f['price_total']:.0f} per 2</div>
+                <div style="font-size:11px;color:#aaa;margin-top:2px;">€{f['price_total']:.0f} total</div>
             </td>
             <td style="padding:14px;">
                 <div style="margin-bottom:8px;padding:8px;background:#f8f9fa;border-radius:6px;">
                     <div style="color:#1a73e8;font-weight:bold;font-size:12px;margin-bottom:3px;">✈ ANDATA — {f['dep_date']}</div>
-                    <div style="color:#333;font-weight:bold;">{f['dep_airport']} → {dest_name}</div>
+                    <div style="color:#333;font-weight:bold;">{f['dep_airport']} → {f['dest_airport']}</div>
                     <div style="color:#666;font-size:13px;">{f['airline']} | {f['duration']} | {out_stops}</div>
                 </div>
                 <div style="margin-bottom:8px;padding:8px;background:#f8f9fa;border-radius:6px;">
                     <div style="color:#1a73e8;font-weight:bold;font-size:12px;margin-bottom:3px;">✈ RITORNO — {f['ret_date']}</div>
-                    <div style="color:#333;font-weight:bold;">{dest_name} → {f['dep_airport']}</div>
+                    <div style="color:#333;font-weight:bold;">{f['dest_airport']} → {f['dep_airport']}</div>
                     <div style="color:#666;font-size:13px;">{f.get('ret_airline', '?')} | {f.get('ret_duration', '?')} | {ret_stops}</div>
                 </div>
-                <div style="font-size:12px;color:#888;margin-bottom:8px;">{f['nights']} notti</div>
+                <div style="font-size:12px;color:#888;margin-bottom:8px;">{f['nights']} notti · Equipaje facturado no verificado</div>
                 <a href="{link}" style="display:inline-block;background:#1a73e8;color:white;padding:6px 14px;border-radius:4px;text-decoration:none;font-size:13px;">Vedi e prenota su Google Flights →</a>
             </td>
         </tr>"""
@@ -482,7 +481,7 @@ def send_email(config, flights, threshold):
 def format_flight_text(f, index, config):
     out_stops = "Diretto" if f["stops"] == 0 else f"{f['stops']} scalo"
     ret_stops = "Diretto" if f.get("ret_stops", 0) == 0 else f"{f.get('ret_stops', '?')} scalo"
-    dest_name = get_airport_name(config.get("destination", ""))
+    dest_name = f.get("dest_airport", get_airport_name(config.get("destination", "")))
     return "\n".join([
         f"{'='*55}",
         f"  VOLO #{index} — €{f['price_pp']:.0f}/pp A/R (€{f['price_total']:.0f} tot per {config['adults']}, {f['nights']}n)",
@@ -491,6 +490,7 @@ def format_flight_text(f, index, config):
         f"           {f['airline']} | {f['duration']} | {out_stops}",
         f"  RITORNO  {f['ret_date']}  {dest_name} → {f['dep_airport']}",
         f"           {f.get('ret_airline', '?')} | {f.get('ret_duration', '?')} | {ret_stops}",
+        f"  Equipaje facturado: NO VERIFICADO (revisar tarifa final)",
         f"  Link:    {f.get('link', 'N/A')}",
     ])
 
@@ -503,8 +503,9 @@ def format_telegram_message(flights, threshold, config):
         lines.append(
             f"<b>#{i} €{f['price_pp']:.0f}/pp (€{f['price_total']:.0f} tot)</b>\n"
             f"{f['dep_date']}-{f['ret_date']} ({f['nights']}n)\n"
-            f"Da: {f['dep_airport']} | {f['airline']}\n"
+            f"Da: {f['dep_airport']} → {f['dest_airport']} | {f['airline']}\n"
             f"{f['duration']} | {stops_str}\n"
+            f"<i>Equipaje facturado: no verificado</i>\n"
         )
     return "\n".join(lines)
 
@@ -606,7 +607,7 @@ def main():
     }
     return_searches = len(unique_returns)
     total_searches = outbound_searches + return_searches
-    est_minutes = (total_searches * (delay + 15)) // 60
+    est_minutes = (total_searches * (delay + 30)) // 60
 
     log(
         f"Combinaciones seleccionadas en este ciclo: {outbound_searches} "
