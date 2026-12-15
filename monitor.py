@@ -36,6 +36,11 @@ except ImportError:
     requests = None
 
 from deal_sources import scan_deal_feeds, mark_items_seen, format_deal_alert
+from email_alerts import (
+    poll_email_alerts,
+    mark_email_items_seen,
+    format_email_alert,
+)
 
 CONFIG_PATH = SCRIPT_DIR / "config.json"
 EXAMPLE_CONFIG_PATH = SCRIPT_DIR / "config.example.json"
@@ -44,6 +49,7 @@ LOG_PATH = SCRIPT_DIR / "monitor.log"
 LAST_ALERT_PATH = SCRIPT_DIR / ".last_alert"
 DEAL_FEED_STATE_PATH = SCRIPT_DIR / ".deal_feed_seen.json"
 SEARCH_CURSOR_PATH = SCRIPT_DIR / ".search_cursor.json"
+EMAIL_ALERT_STATE_PATH = SCRIPT_DIR / ".email_alert_seen.json"
 
 # Nomi aeroporti noti (estendibili)
 KNOWN_AIRPORTS = {
@@ -360,12 +366,6 @@ def send_heartbeat_email(config, best_price, total_flights):
         return
 
     route = _route_label(config)
-    # Browser-based Google Flights access is intentionally opt-in. The RSS
-    # discovery path remains usable without navigating/searching Google Flights.
-    if not config.get("enable_google_flights_scraper", False):
-        log("Búsqueda automática de Google Flights desactivada por defecto; se revisaron solo las fuentes RSS.")
-        return
-
     threshold = config["price_threshold_pp"]
 
     msg = MIMEMultipart("alternative")
@@ -583,6 +583,31 @@ def main():
             log("Pubblicazioni RSS salvate come notificate")
         else:
             log("Le pubblicazioni RSS restano in attesa di notifica Telegram")
+
+    # Optional IMAP bridge for price-alert emails from exact approved senders.
+    email_items, email_ids, email_status = poll_email_alerts(
+        config, EMAIL_ALERT_STATE_PATH, logger=log
+    )
+    if email_status["status"] == "ok":
+        log(
+            f"IMAP solo lectura: {email_status['checked']} correos revisados, "
+            f"{email_status['matches']} alertas de vuelos nuevas"
+        )
+    elif email_status["status"] not in {"disabled"}:
+        log(f"IMAP: {email_status.get('reason', email_status['status'])}")
+
+    if email_items:
+        log(f"Alertas de precio recibidas por correo: {len(email_items)}")
+        if send_telegram(config, format_email_alert(email_items)):
+            mark_email_items_seen(EMAIL_ALERT_STATE_PATH, email_ids)
+            log("Alertas de correo guardadas como notificadas")
+        else:
+            log("Las alertas de correo quedan pendientes de notificación Telegram")
+
+    # Automated Google Flights browsing stays off unless deliberately enabled.
+    if not config.get("enable_google_flights_scraper", False):
+        log("Búsqueda automática de Google Flights desactivada; solo se revisaron RSS y correo.")
+        return
 
     threshold = config["price_threshold_pp"]
     delay = config.get("delay_between_searches", 4)
