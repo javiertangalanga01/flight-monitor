@@ -71,6 +71,11 @@ source "$VENV_DIR/bin/activate"
 pip install -q -r "$SCRIPT_DIR/requirements.txt"
 echo "  ✓ Dipendenze installate"
 
+# 2b. Playwright browser
+echo "→ Installo Chromium per Playwright..."
+"$VENV_DIR/bin/python3" -m playwright install chromium
+echo "  ✓ Chromium installato"
+
 # 3. Test rapido
 echo ""
 echo "→ Verifico che fast-flights funzioni..."
