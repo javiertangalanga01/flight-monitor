@@ -1,10 +1,4 @@
-# Keep fast-flights on 2.x: scraper.py uses the v2.2 TFSData API.
-fast-flights[local]==2.2
-
-# Requests is used for RSS feeds and Telegram notifications.
+# Core dependencies for RSS discovery and flight-query link generation.
+fast-flights==2.2
 requests>=2.28.0,<3
-
-# Keep the Playwright browser package aligned with the current supported release.
-playwright==1.66.0
-
 typing_extensions>=4.0
