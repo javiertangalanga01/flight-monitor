@@ -1,12 +1,12 @@
 # Flight Monitor
 
-Automatic flight monitor combining **Google Flights** searches with public travel-deal RSS feeds. No paid API or API key is required for the RSS sources.
+Automatic flight monitor for Germany–Argentina trips, combining **Google Flights** searches with public travel-deal RSS feeds. No paid API or API key is required for the RSS sources.
 
 Get email, Telegram, and macOS notifications when prices drop below your threshold.
 
 ## Features
 
-- Monitors round-trip flights across multiple origin airports on Google Flights
+- Monitors round-trip flights across multiple German origin airports and Argentina destinations on Google Flights
 - Discovers Argentina-related travel-deal posts from public RSS feeds
 - Configurable date ranges, trip duration, and price thresholds
 - Multi-channel alerts: **email** (HTML), **Telegram**, **macOS notifications**
@@ -60,6 +60,8 @@ All settings are in `config.json` (created from `config.example.json` on first r
 | `deal_feeds` | Public RSS feeds for deal discovery | see `config.example.json` |
 | `deal_feed_lookback_hours` | Ignore RSS posts older than this window | `168` |
 | `deal_feed_max_alerts` | Maximum RSS items per Telegram message | `5` |
+| `destinations` | Argentina airport codes to monitor | `[\"EZE\", \"AEP\", \"ROS\"]` |
+| `max_round_trip_combinations_per_run` | Search combinations in each run, rotated over time | `12` |
 
 ### Environment Variables
 
@@ -124,13 +126,17 @@ The feed reader uses HTTPS, an explicit source-host allowlist, bounded response 
 
 ## How It Works
 
-1. Checks the configured public deal feeds and sends new Argentina-related flight-deal posts to Telegram (as unverified leads)
-2. Generates departure/return date combinations based on your config
-2. Searches outbound flights on Google Flights (gets round-trip prices)
-3. Searches return flight details separately
-4. Filters by max stops, removes duplicates, sorts by price
-6. If any flight is below the threshold: sends email + Telegram + macOS notification
-7. Saves all results to `price_history.jsonl` and deals to `deals.txt`
+1. Checks the configured public deal feeds and sends new Argentina-related flight-deal posts to Telegram as unverified leads.
+2. Generates departure/return date combinations based on your configuration.
+3. Searches a limited batch of round-trip combinations on Google Flights and rotates through the full list between runs.
+4. Searches return-leg details for the selected combinations.
+5. Filters by maximum stops, removes duplicates, and sorts by price.
+6. If a Google Flights result is below the threshold, sends an email, Telegram message, and macOS notification (where configured).
+7. Saves price history to `price_history.jsonl` and deal records to `deals.txt`.
+
+The example configuration is set to Germany → Buenos Aires (EZE/AEP) or Rosario (ROS), departures in March 2027, 12–17 nights, one adult, up to three stops, and up to 12 round-trip combinations per run. It checks every six hours and spreads the combinations over multiple runs to avoid a large burst of requests. The price threshold is not a final price guarantee.
+
+**Important limitations:** baggage allowance, transfer protection/self-transfer, and final checkout price are not verified by the current Google Flights scraper. Every result is flagged to remind you to check the seller's final fare before booking.
 
 ## License
 
