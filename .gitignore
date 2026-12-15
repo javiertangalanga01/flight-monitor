@@ -20,3 +20,6 @@ deals.txt
 
 # Windows virtual environment
 .venv/
+
+# Email alert reader state
+.email_alert_seen.json
